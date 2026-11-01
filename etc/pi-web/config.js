@@ -6,6 +6,7 @@
     "thinkingLevel": "off"
   },
   "spawnSessions": false,
+  "sessionMessages": false,
   "subsessions": false,
   "environmentFacts": false
 }
