@@ -69,6 +69,7 @@ RUN cat /etc/apt/sources.list.d/ubuntu.sources && \
     pkg-config  \
     ninja-build \
     libssl-dev \
+    netcat-openbsd \
     # iproute2 for the networkd-based network stack (better ipv6 and dhcp support on proxmox/lxc)
     iproute2 && \
     apt install -y podman && \
