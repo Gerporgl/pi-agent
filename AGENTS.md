@@ -26,7 +26,7 @@ Guidance for AI agents working in this repository.
 
 ## GitHub Actions
 
-Builds and pushes to `ghcr.io` on push to `master`, daily cron (06:00 UTC) and manual dispatch (`force` input). It runs `CT_TOOL=docker ./build.sh --build-ghcr` (`--force` when dispatched with force): the build is skipped when the resolved tag already exists on ghcr.io, signalled by **deleting `pi_agent_tag.txt`**, which makes the login/push steps skip. Never re-push a same-tag image with different content — that is the invariant this protects.
+Builds and pushes to `ghcr.io` on push to `master`, daily cron (01:00 UTC; GitHub cron is always UTC, there is no `timezone` key) and manual dispatch (`force` input). It runs `CT_TOOL=docker ./build.sh --build-ghcr` (`--force` when dispatched with force): the build is skipped when the resolved tag already exists on ghcr.io, signalled by **deleting `pi_agent_tag.txt`**, which makes the login/push steps skip. Never re-push a same-tag image with different content — that is the invariant this protects.
 
 ## Building
 
@@ -78,6 +78,8 @@ podman run --rm --entrypoint bash -v ./bin/playwright-smoke.js:/tmp/smoke.js:Z \
 - **Never commit or push without explicit user approval.**
 - **After finishing a task, update `README.md` and `AGENTS.md`** (new scripts, options, ports, behaviors). Keep both short: this project is simple, so long prose and verbose comments make it look bigger than it is.
 - No root password is baked in; `run.sh` sets it at runtime. Without it there is no way in — the intended secure default.
+- **ghcr.io manifest checks negotiate the media type over `Accept`**: an existing tag answers **404** unless the type it was pushed as is listed. BuildKit pushes an OCI image index (a manifest list even for one platform), so the existence check in `build.sh` must accept `oci.image.index.v1+json` and `docker.distribution.manifest.list.v2+json` too (`Accept: */*` does not work). A missing type there makes every cron run build and overwrite the same tag.
+- `build.sh` uses `set -eo pipefail`, so a version-fetch pipeline must not end early: `awk ... exit` on a 900 kB file breaks the pipe and fails the whole script with `curl: (23)`.
 - Heavy tools (Godot binary, export templates, docs, Playwright browsers) are image layers; `init-agent.sh` only ingests the small per-home config on boot, idempotently and without downloads. It syncs **every** folder under `/etc/pi-agent/home/.pi/agent/skills/` (godot, playwright) — system-managed and **always synced** from the image (rewritten only when content differs) so upgrades reach pre-existing home volumes; customise in a separate skill folder instead. Never bake per-user state into the home skeleton when it must reach existing homes: use the ingest path.
 - No automatic apt updates (timers removed); update by rebuilding.
 - **pi-web feature toggles are baked, not user-editable**: `etc/pi-web/config.js` (JSON despite the `.js` name) becomes the read-only `/etc/pi-web/config.js`, and **both** units must set `PI_WEB_CONFIG` to it — session-daemon keys (`spawnSessions`, `subsessions`, `environmentFacts`, …) only take effect there, never in the gateway alone. The services run as `agent`, so the Settings screen cannot save to it: edit the repo file and rebuild. Session spawning and subsessions are off — they cost context a small local model cannot spare.

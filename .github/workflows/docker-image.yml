@@ -4,8 +4,8 @@ on:
   push:
     branches: [ "master" ]
   schedule:
+    # cron is UTC: GitHub Actions has no timezone key here
     - cron: '0 1 * * *'
-      timezone: America/Toronto
   workflow_dispatch:
     inputs:
       force:

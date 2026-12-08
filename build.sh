@@ -1,6 +1,6 @@
 #!/bin/bash
 
-set -e
+set -eo pipefail
 
 # Options:
 #   --build-ghcr  skip the build if the tag already exists on ghcr.io
@@ -39,9 +39,11 @@ pi_version=$(curl -fsS "https://registry.npmjs.org/@earendil-works%2Fpi-coding-a
 pi_web_version=$(curl -fsS "https://registry.npmjs.org/@jmfederico%2Fpi-web" \
 	| jq -r '."dist-tags".latest')
 
-# Current stable Rust version (e.g. 1.98.1)
+# Current stable Rust version (e.g. 1.98.1). The toml is ~900 kB and the version
+# line comes early, so awk must read to the end: exiting early breaks the pipe
+# and makes curl fail.
 rust_version=$(curl -fsS https://static.rust-lang.org/dist/channel-rust-stable.toml \
-	| awk '/^\[pkg\.rust\]/{f=1; next} f && /^version =/{print; exit}' \
+	| awk '/^\[pkg\.rust\]/{f=1; next} f && /^version =/ && !done {print; done=1}' \
 	| cut -d'"' -f2 | cut -d' ' -f1)
 
 # Latest stable Godot release (GitHub tags the newest stable as "latest")
@@ -79,7 +81,7 @@ echo "tag=pi-agent:$tag"
 # this exact tag is already published on ghcr.io
 if [ "$BUILD_GHCR" == "1" ] && [ "$FORCE" != "1" ]; then
 	# ghcr.io package owner, from the git origin remote
-	owner=$(git remote get-url origin 2>/dev/null \
+	owner=$( (git remote get-url origin 2>/dev/null || true) \
 		| sed -E 's|^git@github\.com:|https://github.com/|' \
 		| sed -E 's|https?://github\.com/([^/]+)/.*$|\1|')
 	if [ -z "$owner" ]; then
@@ -88,8 +90,12 @@ if [ "$BUILD_GHCR" == "1" ] && [ "$FORCE" != "1" ]; then
 	fi
 	owner=$(echo "$owner" | tr 'A-Z' 'a-z')
 	token=$(curl -fsS "https://ghcr.io/token?scope=repository:$owner/pi-agent:pull" | jq -r .token)
+	# ghcr.io negotiates the manifest type over Accept and answers 404 when the
+	# stored type is not listed. BuildKit pushes an OCI image index (a manifest
+	# list, even for one platform), so all four types must be accepted.
+	accept='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json'
 	if curl -fsS -o /dev/null -H "Authorization: Bearer $token" \
-			 -H "Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json" \
+			 -H "Accept: $accept" \
 			 "https://ghcr.io/v2/$owner/pi-agent/manifests/$tag"; then
 		echo "Tag ghcr.io/$owner/pi-agent:$tag already exists on ghcr.io, skipping build"
 		rm -f node_version.txt pi_version.txt pi_web_version.txt rust_version.txt godot_version.txt playwright_version.txt pi_agent_tag.txt
