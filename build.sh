@@ -47,8 +47,10 @@ rust_version=$(curl -fsS https://static.rust-lang.org/dist/channel-rust-stable.t
 	| cut -d'"' -f2 | cut -d' ' -f1)
 
 # Latest stable Godot release (GitHub tags the newest stable as "latest")
-godot_version=$(curl -fsS https://api.github.com/repos/godotengine/godot/releases/latest \
-	| jq -r .tag_name | sed 's/-stable$//')
+#godot_version=$(curl -fsS https://api.github.com/repos/godotengine/godot/releases/latest \
+#	| jq -r .tag_name | sed 's/-stable$//')
+# pin the version for now, it seems godot 4.8 does not have the doc yet or is at a different place
+godot_version="4.7.2"
 
 # Latest published Playwright version (@playwright/test is kept in step with it)
 playwright_version=$(curl -fsS "https://registry.npmjs.org/playwright" \
