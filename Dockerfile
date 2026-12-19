@@ -71,6 +71,7 @@ RUN cat /etc/apt/sources.list.d/ubuntu.sources && \
     libssl-dev \
     netcat-openbsd \
     postgresql-client \
+    mosquitto-clients \
     # iproute2 for the networkd-based network stack (better ipv6 and dhcp support on proxmox/lxc)
     iproute2 && \
     apt install -y podman && \
