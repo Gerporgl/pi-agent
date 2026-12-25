@@ -56,6 +56,22 @@ godot_version="4.7.2"
 playwright_version=$(curl -fsS "https://registry.npmjs.org/playwright" \
 	| jq -r '."dist-tags".latest')
 
+# Android SDK: resolve from Google's repository manifest. Saved to a file first
+# so the greps cannot break a curl pipe (see the rust note above). Only the
+# platform API major goes into the tag (Google bumps it about once a year);
+# exact revisions are re-resolved on every uncached build, so a full rebuild
+# (GitHub Actions) picks up patch/security updates under the same android tag.
+android_xml=$(mktemp)
+curl -fsS https://dl.google.com/android/repository/repository2-3.xml -o "$android_xml"
+# Newest command-line tools build (every cmdline-tools release ships a *_latest.zip)
+android_cmdline_build=$(grep -o 'commandlinetools-linux-[0-9]*_latest\.zip' "$android_xml" | sed 's/[^0-9]//g' | sort -n | tail -1)
+# Newest stable platform, e.g. 37.2 (-beta/-rc/-ext paths have a "-" before the closing quote and cannot match)
+android_platform=$(grep -o 'path="platforms;android-[0-9][0-9.]*"' "$android_xml" | sed 's/.*android-//;s/"//' | sort -V | tail -1)
+# Newest stable build-tools revision
+android_build_tools=$(grep -o 'path="build-tools;[0-9][0-9.]*"' "$android_xml" | sed 's/.*build-tools;//;s/"//' | sort -V | tail -1)
+rm -f "$android_xml"
+android_version="${android_platform%%.*}"
+
 # Target triple matching the architecture we are building for
 case "$(uname -m)" in
 	x86_64)  target_arch="x86_64-unknown-linux-gnu" ;;
@@ -63,8 +79,8 @@ case "$(uname -m)" in
 	*) echo "ERROR: unsupported architecture: $(uname -m)"; exit 1 ;;
 esac
 
-if [[ ! "$node_major" =~ ^[0-9]+$ ]] || [[ -z "$pi_version" || "$pi_version" == "null" ]] || [[ -z "$pi_web_version" || "$pi_web_version" == "null" ]] || [[ ! "$rust_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$godot_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || [[ ! "$playwright_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-	echo "ERROR: Unable to get the latest versions! (node_major=$node_major pi_version=$pi_version pi_web_version=$pi_web_version rust_version=$rust_version godot_version=$godot_version playwright_version=$playwright_version)"
+if [[ ! "$node_major" =~ ^[0-9]+$ ]] || [[ -z "$pi_version" || "$pi_version" == "null" ]] || [[ -z "$pi_web_version" || "$pi_web_version" == "null" ]] || [[ ! "$rust_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$godot_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || [[ ! "$playwright_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$android_cmdline_build" =~ ^[0-9]+$ ]] || [[ ! "$android_platform" =~ ^[0-9]+(\.[0-9]+)*$ ]] || [[ ! "$android_build_tools" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	echo "ERROR: Unable to get the latest versions! (node_major=$node_major pi_version=$pi_version pi_web_version=$pi_web_version rust_version=$rust_version godot_version=$godot_version playwright_version=$playwright_version android_cmdline_build=$android_cmdline_build android_platform=$android_platform android_build_tools=$android_build_tools)"
 	exit 1
 fi
 
@@ -74,9 +90,10 @@ echo "pi_web_version=$pi_web_version"
 echo "rust_version=$rust_version"
 echo "godot_version=$godot_version"
 echo "playwright_version=$playwright_version"
+echo "android_cmdline_build=$android_cmdline_build android_platform=$android_platform android_build_tools=$android_build_tools android_version=$android_version"
 echo "target_arch=$target_arch"
 
-tag="node-${node_major}-pi-${pi_version}-pi-web-${pi_web_version}-rust-${rust_version}-godot-${godot_version}-pw-${playwright_version}"
+tag="node-${node_major}-pi-${pi_version}-pi-web-${pi_web_version}-rust-${rust_version}-godot-${godot_version}-pw-${playwright_version}-android-${android_version}"
 echo "tag=pi-agent:$tag"
 
 # Never re-push a same-tag image with different content: skip the build when
@@ -100,7 +117,7 @@ if [ "$BUILD_GHCR" == "1" ] && [ "$FORCE" != "1" ]; then
 			 -H "Accept: $accept" \
 			 "https://ghcr.io/v2/$owner/pi-agent/manifests/$tag"; then
 		echo "Tag ghcr.io/$owner/pi-agent:$tag already exists on ghcr.io, skipping build"
-		rm -f node_version.txt pi_version.txt pi_web_version.txt rust_version.txt godot_version.txt playwright_version.txt pi_agent_tag.txt
+		rm -f node_version.txt pi_version.txt pi_web_version.txt rust_version.txt godot_version.txt playwright_version.txt android_version.txt pi_agent_tag.txt
 		exit 0
 	fi
 fi
@@ -112,6 +129,7 @@ echo "$pi_web_version" > pi_web_version.txt
 echo "$rust_version" > rust_version.txt
 echo "$godot_version" > godot_version.txt
 echo "$playwright_version" > playwright_version.txt
+echo "$android_version" > android_version.txt
 echo "$tag" > pi_agent_tag.txt
 
 # --- Build one stage at a time, each tagged :latest ---
@@ -147,6 +165,11 @@ build_stage apps pi-agent-apps \
 	--build-arg PI_VERSION="$pi_version" \
 	--build-arg PI_WEB_VERSION="$pi_web_version" \
 	--build-arg TARGET_ARCH="$target_arch"
+
+build_stage android pi-agent-android \
+	--build-arg ANDROID_CMDLINE_BUILD="$android_cmdline_build" \
+	--build-arg ANDROID_PLATFORM="$android_platform" \
+	--build-arg ANDROID_BUILD_TOOLS="$android_build_tools"
 
 # Assembly: copies from the already tagged rust/apps images
 build_stage runtime pi-agent-runtime

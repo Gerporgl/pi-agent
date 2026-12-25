@@ -69,6 +69,9 @@ RUN cat /etc/apt/sources.list.d/ubuntu.sources && \
     pkg-config  \
     ninja-build \
     libssl-dev \
+    # JDK for the Android SDK toolchain (sdkmanager at build time, Gradle/javac
+    # at runtime); headless only, no display stack
+    openjdk-21-jdk-headless \
     netcat-openbsd \
     postgresql-client \
     mosquitto-clients \
@@ -85,6 +88,8 @@ RUN cat /etc/apt/sources.list.d/ubuntu.sources && \
     /var/lib/apt/lists/* \
     /var/tmp/* \
     /tmp/* \
+    # jmods are only for jlink custom runtimes, no build toolchain here needs them
+    /usr/lib/jvm/*/jmods \
     # Test binaries shipped with podman/buildah, only used by their own test suites
     /usr/libexec/buildah/tutorial /usr/libexec/buildah/imgtype /usr/libexec/buildah/copy \
     /usr/libexec/podman/podman-testing && \
@@ -270,10 +275,49 @@ RUN case "${TARGET_ARCH}" in \
     find /usr/bin -maxdepth 1 -type l -printf '%p\t%l\n' | grep node_modules > /etc/pi-agent/npm-bins.tsv && \
     cat /etc/pi-agent/npm-bins.tsv
 
+# Android SDK: command-line tools, adb (platform-tools), one platform and one
+# build-tools revision, all pinned by build.sh from Google's repository2-3.xml.
+# Only the platform API major goes into the image tag, so an uncached build
+# may pull newer patch revisions of these under the same tag - intentional.
+# Deliberately NOT in the assembly's FROM chain (its apt footprint is just the
+# JDK from base): runtime COPYs /opt/android-sdk in, like rust/apps. No
+# emulator (needs /dev/kvm, absent here) and no NDK. The SDK is root-owned and
+# read-only at runtime: never run sdkmanager inside the container.
+FROM pi-agent-base:latest AS android
+ARG ANDROID_CMDLINE_BUILD=17093898
+ARG ANDROID_PLATFORM=37.2
+ARG ANDROID_BUILD_TOOLS=37.0.0
+RUN curl -fsSLO "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_BUILD}_latest.zip" && \
+    mkdir -p /opt/android-sdk/cmdline-tools && \
+    unzip -q "commandlinetools-linux-${ANDROID_CMDLINE_BUILD}_latest.zip" -d /opt/android-sdk/cmdline-tools && \
+    mv /opt/android-sdk/cmdline-tools/cmdline-tools /opt/android-sdk/cmdline-tools/latest && \
+    rm -f "commandlinetools-linux-${ANDROID_CMDLINE_BUILD}_latest.zip" && \
+    yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk --licenses >/dev/null && \
+    /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk \
+        "platform-tools" "platforms;android-${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}" >/dev/null && \
+    rm -rf /opt/android-sdk/.temp /root/.cache /root/.android /root/.java && \
+    /opt/android-sdk/platform-tools/adb version && \
+    "/opt/android-sdk/build-tools/${ANDROID_BUILD_TOOLS}/aapt2" version && \
+    test -f "/opt/android-sdk/platforms/android-${ANDROID_PLATFORM}/android.jar"
+
 # Assembly: start from the godot+playwright chain (biggest, least frequently
 # rebuilt) and copy the others in, rarely-updated first.
 FROM pi-agent-playwright:latest AS runtime
 COPY --from=pi-agent-rust:latest /usr/local /usr/local
+COPY --from=pi-agent-android:latest /opt/android-sdk /opt/android-sdk
+# adb and friends on the default PATH via symlinks (COPY dereferences
+# symlinks, and PATH symlinks reach PAM shells and systemd units without any
+# env plumbing). sdkmanager/avdmanager stay off PATH on purpose: the SDK is
+# read-only at runtime and there is no emulator.
+RUN ln -sfn /opt/android-sdk/platform-tools/adb \
+           /opt/android-sdk/platform-tools/fastboot \
+           /opt/android-sdk/cmdline-tools/latest/bin/android \
+           /opt/android-sdk/cmdline-tools/latest/bin/apkanalyzer \
+           /opt/android-sdk/cmdline-tools/latest/bin/lint \
+           /opt/android-sdk/cmdline-tools/latest/bin/screenshot2 \
+           /usr/local/bin/ && \
+    adb version && javac -version && \
+    su -s /bin/bash agent -c 'adb version >/dev/null'
 COPY --from=pi-agent-apps:latest /usr/lib/node_modules /usr/lib/node_modules
 COPY --from=pi-agent-apps:latest /etc/pi-agent/npm-bins.tsv /etc/pi-agent/npm-bins.tsv
 # Re-create the npm bin links and the export-templates symlink (COPY would
@@ -298,10 +342,17 @@ FROM pi-agent-runtime:latest AS final
 # Full component version tag, readable at runtime with `podman image inspect`.
 # Overrides the version inherited from the base image; empty description/title
 # clears Canonical's metadata from the ghcr.io page header.
-ARG IMAGE_VERSION=node-24-pi-1.2.0-pi-web-1.202610.2-rust-1.99.0-godot-4.7.2-pw-1.64.1
+ARG IMAGE_VERSION=node-24-pi-1.2.0-pi-web-1.202610.2-rust-1.99.0-godot-4.7.2-pw-1.64.1-android-37
 LABEL org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.description="" \
       org.opencontainers.image.title=""
+
+# Android SDK location for `podman exec` and direct runs. The `android` stage
+# is not in the FROM chain, so its ENV cannot reach the image config; final is
+# rebuilt on every build anyway, so declaring it here costs no cache. PAM
+# shells get it from /etc/environment below, pi sessions from the service
+# Environment= lines.
+ENV ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk
 
 COPY systemd/pi-web-sessiond.service systemd/pi-web.service systemd/pi-home-init.service /etc/systemd/system/
 COPY etc/pi-web/config.js /etc/pi-web/config.js
@@ -313,7 +364,8 @@ RUN mkdir -p /etc/systemd/system/ssh.socket.d && \
     echo "[Socket]" > /etc/systemd/system/ssh.socket.d/listen.conf && \
     echo "ListenStream=" >> /etc/systemd/system/ssh.socket.d/listen.conf && \
     echo "ListenStream=0.0.0.0:2223" >> /etc/systemd/system/ssh.socket.d/listen.conf && \
-    echo "ListenStream=[::]:2223" >> /etc/systemd/system/ssh.socket.d/listen.conf
+    echo "ListenStream=[::]:2223" >> /etc/systemd/system/ssh.socket.d/listen.conf && \
+    printf '%s\n' 'ANDROID_HOME=/opt/android-sdk' 'ANDROID_SDK_ROOT=/opt/android-sdk' >> /etc/environment
 
 RUN mkdir -p /var/lib/systemd/linger && \
     touch /var/lib/systemd/linger/agent && \

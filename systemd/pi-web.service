@@ -21,6 +21,9 @@ Environment=PI_WEB_CONFIG=/etc/pi-web/config.js
 # locations have to be set here as well.
 Environment=PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright
 Environment=NODE_PATH=/usr/lib/node_modules
+# Same reason for the Android SDK (Gradle reads ANDROID_HOME).
+Environment=ANDROID_HOME=/opt/android-sdk
+Environment=ANDROID_SDK_ROOT=/opt/android-sdk
 
 Restart=always
 RestartSec=5

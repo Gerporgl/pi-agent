@@ -17,6 +17,8 @@ Environment=PI_WEB_CONFIG=/etc/pi-web/config.js
 # Same reason as in pi-web.service: sessions are spawned by this daemon.
 Environment=PLAYWRIGHT_BROWSERS_PATH=/usr/local/share/ms-playwright
 Environment=NODE_PATH=/usr/lib/node_modules
+Environment=ANDROID_HOME=/opt/android-sdk
+Environment=ANDROID_SDK_ROOT=/opt/android-sdk
 Restart=always
 RestartSec=3
 
