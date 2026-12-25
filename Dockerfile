@@ -275,18 +275,27 @@ RUN case "${TARGET_ARCH}" in \
     find /usr/bin -maxdepth 1 -type l -printf '%p\t%l\n' | grep node_modules > /etc/pi-agent/npm-bins.tsv && \
     cat /etc/pi-agent/npm-bins.tsv
 
-# Android SDK: command-line tools, adb (platform-tools), one platform and one
-# build-tools revision, all pinned by build.sh from Google's repository2-3.xml.
-# Only the platform API major goes into the image tag, so an uncached build
-# may pull newer patch revisions of these under the same tag - intentional.
+# Android SDK: command-line tools, adb (platform-tools), two platforms (the
+# newest stable + the previous API major, projects still set the old
+# compileSdk), build-tools, CMake and the NDK. Revisions are pinned by
+# build.sh via Google's repository2-3.xml. Only the platform API major and the
+# NDK major go into the image tag, so an uncached build may pull newer patch
+# revisions under the same tag - intentional.
+# NDK/CMake must be the exact revisions AGP resolves by default (AGP points at
+# them blindly and cannot install them into a read-only SDK): AGP 9.x defaults
+# to NDK 28.2.13676358 + cmake 3.22.1; bump together with the ndk-<major> tag
+# part when projects move on.
 # Deliberately NOT in the assembly's FROM chain (its apt footprint is just the
 # JDK from base): runtime COPYs /opt/android-sdk in, like rust/apps. No
-# emulator (needs /dev/kvm, absent here) and no NDK. The SDK is root-owned and
-# read-only at runtime: never run sdkmanager inside the container.
+# emulator (needs /dev/kvm, absent here). The SDK is root-owned and read-only
+# at runtime: never run sdkmanager inside the container.
 FROM pi-agent-base:latest AS android
 ARG ANDROID_CMDLINE_BUILD=17093898
 ARG ANDROID_PLATFORM=37.2
+ARG ANDROID_PLATFORM_PREV=36
 ARG ANDROID_BUILD_TOOLS=37.0.0
+ARG ANDROID_NDK_VERSION=28.2.13676358
+ARG ANDROID_CMAKE_VERSION=3.22.1
 RUN curl -fsSLO "https://dl.google.com/android/repository/commandlinetools-linux-${ANDROID_CMDLINE_BUILD}_latest.zip" && \
     mkdir -p /opt/android-sdk/cmdline-tools && \
     unzip -q "commandlinetools-linux-${ANDROID_CMDLINE_BUILD}_latest.zip" -d /opt/android-sdk/cmdline-tools && \
@@ -294,11 +303,18 @@ RUN curl -fsSLO "https://dl.google.com/android/repository/commandlinetools-linux
     rm -f "commandlinetools-linux-${ANDROID_CMDLINE_BUILD}_latest.zip" && \
     yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk --licenses >/dev/null && \
     /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager --sdk_root=/opt/android-sdk \
-        "platform-tools" "platforms;android-${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}" >/dev/null && \
+        "platform-tools" "platforms;android-${ANDROID_PLATFORM}" "platforms;android-${ANDROID_PLATFORM_PREV}" \
+        "build-tools;${ANDROID_BUILD_TOOLS}" "cmake;${ANDROID_CMAKE_VERSION}" "ndk;${ANDROID_NDK_VERSION}" >/dev/null && \
+    # sdkmanager extracts too-restrictive modes for the agent user (CI caught
+    # this: exit 126 running adb); make the whole SDK world-readable/executable
+    chmod -R a+rX /opt/android-sdk && \
     rm -rf /opt/android-sdk/.temp /root/.cache /root/.android /root/.java && \
     /opt/android-sdk/platform-tools/adb version && \
     "/opt/android-sdk/build-tools/${ANDROID_BUILD_TOOLS}/aapt2" version && \
-    test -f "/opt/android-sdk/platforms/android-${ANDROID_PLATFORM}/android.jar"
+    "/opt/android-sdk/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version && \
+    test -f "/opt/android-sdk/platforms/android-${ANDROID_PLATFORM}/android.jar" && \
+    test -f "/opt/android-sdk/platforms/android-${ANDROID_PLATFORM_PREV}/android.jar" && \
+    su -s /bin/bash agent -c '/opt/android-sdk/platform-tools/adb version >/dev/null'
 
 # Assembly: start from the godot+playwright chain (biggest, least frequently
 # rebuilt) and copy the others in, rarely-updated first.
@@ -342,7 +358,7 @@ FROM pi-agent-runtime:latest AS final
 # Full component version tag, readable at runtime with `podman image inspect`.
 # Overrides the version inherited from the base image; empty description/title
 # clears Canonical's metadata from the ghcr.io page header.
-ARG IMAGE_VERSION=node-24-pi-1.2.0-pi-web-1.202610.2-rust-1.99.0-godot-4.7.2-pw-1.64.1-android-37
+ARG IMAGE_VERSION=node-24-pi-1.2.0-pi-web-1.202610.2-rust-1.99.0-godot-4.7.2-pw-1.64.1-android-37-ndk-28
 LABEL org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.description="" \
       org.opencontainers.image.title=""

@@ -8,7 +8,10 @@ A minimal Ubuntu 26.04 container that runs the [pi coding agent](https://www.npm
 - **Rust + Cargo**: latest stable, with the musl target so the agent can build fully static binaries.
 - **Godot**: engine installed system-wide (real binary at `/usr/local/lib/godot/godot`, `/usr/local/bin/godot` adds `--headless` when there is no display), plus official export templates and the official docs at `/usr/local/share/godot-docs`. Godot work is plain files + `godot --headless`; **no Godot MCP server is installed**.
 - **Playwright**: `playwright` + `@playwright/test` globally (`playwright` CLI) with **Firefox** and the **Chromium headless shell** preinstalled in `/usr/local/share/ms-playwright` — screenshots, PDFs, scraping, JS-rendered pages and e2e tests work offline, nothing is downloaded at runtime. Headless only (no display, no WebKit).
-- **Android**: SDK read-only at `/opt/android-sdk` (command-line tools, `adb`, one platform + build-tools) + JDK 21 — Gradle projects build and deploy to real phones over **wireless adb**; no emulator (no `/dev/kvm`) and no NDK.
+- **Android**: SDK read-only at `/opt/android-sdk` (command-line tools, `adb`,
+  two platforms, build-tools, CMake, **NDK**) + JDK 21 — Gradle projects build
+  (also native C/C++) and deploy to real phones over **wireless adb**; no
+  emulator (no `/dev/kvm`).
 - **Init**: full `systemd` as entrypoint (`/sbin/init`); `pi-web` and `pi-web-sessiond` run as services. Works on Proxmox LXC (tty console, clean shutdown) and nested podman containers.
 - **Users**: everything runs as the unprivileged `agent` user. `openssh-server` gives root admin SSH on **port 2223** (mount an authorized_keys or set a root password, see `run.sh`).
 - **Persistence**: all state lives under `/home/agent`, meant to be bind-mounted — so the base image can be replaced at any time without losing anything the agent wrote. Put your own `~/.pi/agent/models.json` and other pi configs in that volume.
@@ -29,17 +32,17 @@ A minimal Ubuntu 26.04 container that runs the [pi coding agent](https://www.npm
 | `godot` | `pi-agent-godot:latest` | `GODOT_VERSION`, `TARGET_ARCH` | rare |
 | `playwright` | `pi-agent-playwright:latest` (on top of `godot`) | `PLAYWRIGHT_VERSION` | rare |
 | `apps` | `pi-agent-apps:latest` | `PI_VERSION`, `PI_WEB_VERSION`, `TARGET_ARCH` | frequent |
-| `android` | `pi-agent-android:latest` | `ANDROID_CMDLINE_BUILD`, `ANDROID_PLATFORM`, `ANDROID_BUILD_TOOLS` | rare (API major, ~annual) |
+| `android` | `pi-agent-android:latest` | `ANDROID_*` (see `build.sh`) | rare (API/NDK major, ~annual) |
 | `runtime` | `pi-agent-runtime:latest` | — | assembly |
 | `final` | `pi-agent:latest` + version tag | `IMAGE_VERSION` | every build |
 
-The version tag (`node-<major>-pi-<ver>-pi-web-<ver>-rust-<ver>-godot-<ver>-pw-<ver>-android-<api-major>`) is also stored as the `org.opencontainers.image.version` OCI label:
+The version tag (`node-<major>-pi-<ver>-pi-web-<ver>-rust-<ver>-godot-<ver>-pw-<ver>-android-<api-major>-ndk-<ndk-major>`) is also stored as the `org.opencontainers.image.version` OCI label:
 
 ```bash
 podman image inspect --format '{{index .Labels "org.opencontainers.image.version"}}' pi-agent:latest
 ```
 
-Cold build ≈ 10 min / 5.5 GB (browsers and their system libraries add ≈ 0.6 GB, the Android SDK + JDK ≈ 0.5 GB); a pi or pi-web bump then reuses the apt, Node, Rust, Godot, Playwright and Android layers (≈ 30 s).
+Cold build ≈ 12 min / 7 GB (browsers and their system libraries add ≈ 0.6 GB, the Android SDK incl. NDK + JDK ≈ 1.7 GB); a pi or pi-web bump then reuses the apt, Node, Rust, Godot, Playwright and Android layers (≈ 30 s).
 
 ## Running
 
@@ -87,9 +90,22 @@ The `playwright` skill (`~/.pi/agent/skills/playwright/SKILL.md`) tells the agen
 
 ## Android
 
-The SDK (`cmdline-tools/latest`, `platform-tools` with `adb`, one `platforms/android-*`, one `build-tools/<ver>`) is a read-only system layer at `/opt/android-sdk`; `ANDROID_HOME`/`ANDROID_SDK_ROOT` are set in the image config, `/etc/environment` and both pi-web units, and `adb`, `fastboot`, `android`, `apkanalyzer`, `lint`, `screenshot2` are symlinked into `/usr/local/bin`. Projects build with their Gradle wrapper (downloads go into `~/.gradle`, which is in the home volume). `build.sh` pins the exact SDK revisions but only the **platform API major** goes into the image tag (≈ annual), so any full uncached rebuild picks up newer patch revisions under the same android part of the tag.
+The SDK (`cmdline-tools/latest`, `platform-tools` with `adb`, two
+`platforms/android-*`, one `build-tools/<ver>`, `cmake/<ver>`, `ndk/<ver>`) is
+a read-only system layer at `/opt/android-sdk`; `ANDROID_HOME`/`ANDROID_SDK_ROOT`
+are set in the image config, `/etc/environment` and both pi-web units, and
+`adb`, `fastboot`, `android`, `apkanalyzer`, `lint`, `screenshot2` are
+symlinked into `/usr/local/bin`. Projects build with their Gradle wrapper
+(downloads go into `~/.gradle`, which is in the home volume). `build.sh` pins
+the exact SDK revisions but only the **platform API major** and the **NDK
+major** go into the image tag (≈ annual), so any full uncached rebuild picks up
+newer patch revisions under the same android/ndk parts of the tag. NDK and
+CMake are pinned to the revisions **AGP 9.x resolves by default** (AGP points
+at exact revision paths and cannot install into a read-only SDK); projects
+pinning another `compileSdk`/`ndkVersion` fail — the skill says to report that
+rather than install.
 
-No emulator (needs `/dev/kvm`), no NDK, no USB passthrough. Phones connect via Developer options → **Wireless debugging**:
+No emulator (needs `/dev/kvm`), no USB passthrough. Phones connect via Developer options → **Wireless debugging**:
 
 ```bash
 adb pair 192.168.x.x:12345     # once, 6-digit code from the phone

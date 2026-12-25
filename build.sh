@@ -58,19 +58,33 @@ playwright_version=$(curl -fsS "https://registry.npmjs.org/playwright" \
 
 # Android SDK: resolve from Google's repository manifest. Saved to a file first
 # so the greps cannot break a curl pipe (see the rust note above). Only the
-# platform API major goes into the tag (Google bumps it about once a year);
+# platform API major and the NDK major go into the tag (both bump ~annually);
 # exact revisions are re-resolved on every uncached build, so a full rebuild
-# (GitHub Actions) picks up patch/security updates under the same android tag.
+# (GitHub Actions) picks up patch/security updates under the same tag.
 android_xml=$(mktemp)
 curl -fsS https://dl.google.com/android/repository/repository2-3.xml -o "$android_xml"
 # Newest command-line tools build (every cmdline-tools release ships a *_latest.zip)
 android_cmdline_build=$(grep -o 'commandlinetools-linux-[0-9]*_latest\.zip' "$android_xml" | sed 's/[^0-9]//g' | sort -n | tail -1)
 # Newest stable platform, e.g. 37.2 (-beta/-rc/-ext paths have a "-" before the closing quote and cannot match)
 android_platform=$(grep -o 'path="platforms;android-[0-9][0-9.]*"' "$android_xml" | sed 's/.*android-//;s/"//' | sort -V | tail -1)
+android_version="${android_platform%%.*}"
+# Previous platform API major as a full package revision: projects commonly
+# still set the previous compileSdk (e.g. wireguard-android: 36)
+android_platform_prev_major=$(grep -o 'path="platforms;android-[0-9][0-9.]*"' "$android_xml" | sed 's/.*android-//;s/"//' | cut -d. -f1 | sort -un | tail -2 | head -1)
+if grep -q "path=\"platforms;android-${android_platform_prev_major}\"" "$android_xml"; then
+	android_platform_prev="$android_platform_prev_major"
+else
+	android_platform_prev="${android_platform_prev_major}.0"
+fi
 # Newest stable build-tools revision
 android_build_tools=$(grep -o 'path="build-tools;[0-9][0-9.]*"' "$android_xml" | sed 's/.*build-tools;//;s/"//' | sort -V | tail -1)
 rm -f "$android_xml"
-android_version="${android_platform%%.*}"
+# AGP resolves these two exact revisions on its own and cannot install them
+# into the read-only SDK, so they must be baked in: AGP 9.x defaults. Bump
+# together with the ndk-<major> tag part when projects move on.
+android_ndk_version="28.2.13676358"
+android_cmake_version="3.22.1"
+android_ndk_major="${android_ndk_version%%.*}"
 
 # Target triple matching the architecture we are building for
 case "$(uname -m)" in
@@ -79,8 +93,8 @@ case "$(uname -m)" in
 	*) echo "ERROR: unsupported architecture: $(uname -m)"; exit 1 ;;
 esac
 
-if [[ ! "$node_major" =~ ^[0-9]+$ ]] || [[ -z "$pi_version" || "$pi_version" == "null" ]] || [[ -z "$pi_web_version" || "$pi_web_version" == "null" ]] || [[ ! "$rust_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$godot_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || [[ ! "$playwright_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$android_cmdline_build" =~ ^[0-9]+$ ]] || [[ ! "$android_platform" =~ ^[0-9]+(\.[0-9]+)*$ ]] || [[ ! "$android_build_tools" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-	echo "ERROR: Unable to get the latest versions! (node_major=$node_major pi_version=$pi_version pi_web_version=$pi_web_version rust_version=$rust_version godot_version=$godot_version playwright_version=$playwright_version android_cmdline_build=$android_cmdline_build android_platform=$android_platform android_build_tools=$android_build_tools)"
+if [[ ! "$node_major" =~ ^[0-9]+$ ]] || [[ -z "$pi_version" || "$pi_version" == "null" ]] || [[ -z "$pi_web_version" || "$pi_web_version" == "null" ]] || [[ ! "$rust_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$godot_version" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || [[ ! "$playwright_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$android_cmdline_build" =~ ^[0-9]+$ ]] || [[ ! "$android_platform" =~ ^[0-9]+(\.[0-9]+)*$ ]] || [[ ! "$android_build_tools" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$android_platform_prev" =~ ^[0-9]+(\.[0-9]+)*$ ]] || [[ ! "$android_ndk_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || [[ ! "$android_cmake_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	echo "ERROR: Unable to get the latest versions! (node_major=$node_major pi_version=$pi_version pi_web_version=$pi_web_version rust_version=$rust_version godot_version=$godot_version playwright_version=$playwright_version android_cmdline_build=$android_cmdline_build android_platform=$android_platform android_platform_prev=$android_platform_prev android_build_tools=$android_build_tools android_ndk_version=$android_ndk_version)"
 	exit 1
 fi
 
@@ -90,10 +104,10 @@ echo "pi_web_version=$pi_web_version"
 echo "rust_version=$rust_version"
 echo "godot_version=$godot_version"
 echo "playwright_version=$playwright_version"
-echo "android_cmdline_build=$android_cmdline_build android_platform=$android_platform android_build_tools=$android_build_tools android_version=$android_version"
+echo "android_cmdline_build=$android_cmdline_build android_platform=$android_platform android_platform_prev=$android_platform_prev android_build_tools=$android_build_tools android_ndk_version=$android_ndk_version android_cmake_version=$android_cmake_version"
 echo "target_arch=$target_arch"
 
-tag="node-${node_major}-pi-${pi_version}-pi-web-${pi_web_version}-rust-${rust_version}-godot-${godot_version}-pw-${playwright_version}-android-${android_version}"
+tag="node-${node_major}-pi-${pi_version}-pi-web-${pi_web_version}-rust-${rust_version}-godot-${godot_version}-pw-${playwright_version}-android-${android_version}-ndk-${android_ndk_major}"
 echo "tag=pi-agent:$tag"
 
 # Never re-push a same-tag image with different content: skip the build when
@@ -169,7 +183,10 @@ build_stage apps pi-agent-apps \
 build_stage android pi-agent-android \
 	--build-arg ANDROID_CMDLINE_BUILD="$android_cmdline_build" \
 	--build-arg ANDROID_PLATFORM="$android_platform" \
-	--build-arg ANDROID_BUILD_TOOLS="$android_build_tools"
+	--build-arg ANDROID_PLATFORM_PREV="$android_platform_prev" \
+	--build-arg ANDROID_BUILD_TOOLS="$android_build_tools" \
+	--build-arg ANDROID_NDK_VERSION="$android_ndk_version" \
+	--build-arg ANDROID_CMAKE_VERSION="$android_cmake_version"
 
 # Assembly: copies from the already tagged rust/apps images
 build_stage runtime pi-agent-runtime

@@ -1,6 +1,6 @@
 ---
 name: android
-description: Use when building or deploying Android apps (Gradle project, APK/AAB, adb, device screenshots) — the Android SDK (one platform + build-tools, adb, command-line tools) and a JDK are preinstalled read-only at /opt/android-sdk; never run sdkmanager, never install SDK packages, there is no emulator and no NDK.
+description: Use when building or deploying Android apps (Gradle project, APK/AAB, adb, device screenshots, native C/C++ via NDK) — the Android SDK (platforms android-36 + latest, build-tools, CMake, NDK, adb) and a JDK are preinstalled read-only at /opt/android-sdk; never run sdkmanager, never install SDK packages, there is no emulator.
 ---
 
 # Android (SDK preinstalled, real devices via wireless adb only)
@@ -15,17 +15,18 @@ anything for it.
   - `cmdline-tools/latest`: `sdkmanager`, `android`, `apkanalyzer`, `lint`,
     `screenshot2` (the last four are on PATH).
   - `platform-tools`: `adb` (on PATH), `fastboot`.
-  - exactly one `platforms/android-*` and one `build-tools/<ver>` — pinned at
-    image build time.
+  - two `platforms/android-*` (the previous API level and the latest — check
+    which with `ls`), one `build-tools/<ver>`, `cmake/<ver>`, and
+    `ndk/<ver>` (clang toolchain for `externalNativeBuild`).
 - JDK 21 (`javac`, `java` on PATH).
-- **No emulator** (no `/dev/kvm`), **no NDK**, no USB passthrough.
+- **No emulator** (no `/dev/kvm`), no USB passthrough.
 
 Always check the installed revisions instead of trusting memory — they change
 with the image:
 
 ```bash
 adb version
-ls /opt/android-sdk/platforms /opt/android-sdk/build-tools
+ls /opt/android-sdk/platforms /opt/android-sdk/build-tools /opt/android-sdk/ndk /opt/android-sdk/cmake
 javac -version
 ```
 
@@ -37,10 +38,15 @@ javac -version
    `ls /opt/android-sdk/platforms` shows.
 2. No emulator: no `avdmanager`, no `avd` creation, no running system images.
    Test on a real device (below) or via unit/instrumentation-free checks.
-3. No NDK: a project needing native C++ builds (`externalNativeBuild`,
-   CMake toolchain) cannot build here — say so instead of trying to install it.
+3. Native builds work: `externalNativeBuild { cmake }` finds `ndk/<ver>` and
+   `cmake/<ver>` automatically. But AGP resolves **exact** NDK/CMake revision
+   strings and cannot install into the read-only SDK: if the error names an
+   NDK/CMake version that `ls` does not show, the project pins another
+   `ndkVersion` — say so (or set `ndkVersion` to the installed one) instead of
+   trying to download it. Same for `compileSdk`: it must be one of the two
+   installed platforms.
 4. Builds are RAM-hungry: run one Gradle build at a time (`./gradlew` uses
-   `~/.gradle`, which is writable and persisted).
+   `~/.gradle`, which is writable and persisted, ≈ 1 GB cache per project family).
 
 ## Building
 
@@ -57,6 +63,16 @@ Gradle finds the SDK through `ANDROID_HOME` (already set) or the project's
 `local.properties` (`sdk.dir=/opt/android-sdk`). Debug builds need no signing
 config; a signed release build needs a keystore — create one in the project
 dir with `keytool` if asked to produce one.
+
+A fresh clone of a project with C sources often misses its submodules — check
+`git submodule status` (lines starting with `-` mean uninitialized) and run
+`git submodule update --init --recursive` before the first build.
+
+Known project: **wireguard-android** (`/home/agent/android/wireguard-android`)
+builds with the installed NDK/CMake as-is: submodules must be initialized
+(`wireguard-tools`, `termux-elf-cleaner`); its Go tunnel toolchain is
+downloaded by its own Makefile into the Gradle cache; output APK lands at
+`ui/build/outputs/apk/debug/ui-debug.apk`.
 
 ## Deploying to a real device (wireless debugging)
 
